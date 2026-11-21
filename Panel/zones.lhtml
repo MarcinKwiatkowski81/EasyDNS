@@ -113,6 +113,13 @@ if form then
         if form["rdata_port"]     and form["rdata_port"]     ~= "" then rdata.port     = tonumber(form["rdata_port"]) end
         if form["rdata_flags"]    and form["rdata_flags"]    ~= "" then rdata.flags    = tonumber(form["rdata_flags"]) end
         if form["rdata_tag"]      and form["rdata_tag"]      ~= "" then rdata.tag      = form["rdata_tag"] end
+        if form["rdata_mname"]    and form["rdata_mname"]    ~= "" then rdata.mname    = form["rdata_mname"] end
+        if form["rdata_rname"]    and form["rdata_rname"]    ~= "" then rdata.rname    = form["rdata_rname"] end
+        if form["rdata_serial"]   and form["rdata_serial"]   ~= "" then rdata.serial   = tonumber(form["rdata_serial"]) end
+        if form["rdata_refresh"]  and form["rdata_refresh"]  ~= "" then rdata.refresh  = tonumber(form["rdata_refresh"]) end
+        if form["rdata_retry"]    and form["rdata_retry"]    ~= "" then rdata.retry    = tonumber(form["rdata_retry"]) end
+        if form["rdata_expire"]   and form["rdata_expire"]   ~= "" then rdata.expire   = tonumber(form["rdata_expire"]) end
+        if form["rdata_minimum"]  and form["rdata_minimum"]  ~= "" then rdata.minimum  = tonumber(form["rdata_minimum"]) end
 
         if rtype ~= "" and zone2 ~= "" then
             local r, e = api.add_record(cfg, zone2, name, rtype, ttl, rdata)
@@ -145,6 +152,13 @@ if form then
         if form["rdata_port"]     and form["rdata_port"]     ~= "" then rdata.port     = tonumber(form["rdata_port"]) end
         if form["rdata_flags"]    and form["rdata_flags"]    ~= "" then rdata.flags    = tonumber(form["rdata_flags"]) end
         if form["rdata_tag"]      and form["rdata_tag"]      ~= "" then rdata.tag      = form["rdata_tag"] end
+        if form["rdata_mname"]    and form["rdata_mname"]    ~= "" then rdata.mname    = form["rdata_mname"] end
+        if form["rdata_rname"]    and form["rdata_rname"]    ~= "" then rdata.rname    = form["rdata_rname"] end
+        if form["rdata_serial"]   and form["rdata_serial"]   ~= "" then rdata.serial   = tonumber(form["rdata_serial"]) end
+        if form["rdata_refresh"]  and form["rdata_refresh"]  ~= "" then rdata.refresh  = tonumber(form["rdata_refresh"]) end
+        if form["rdata_retry"]    and form["rdata_retry"]    ~= "" then rdata.retry    = tonumber(form["rdata_retry"]) end
+        if form["rdata_expire"]   and form["rdata_expire"]   ~= "" then rdata.expire   = tonumber(form["rdata_expire"]) end
+        if form["rdata_minimum"]  and form["rdata_minimum"]  ~= "" then rdata.minimum  = tonumber(form["rdata_minimum"]) end
 
         if uid ~= "" and zone ~= "" then
             local r, e = api.update_record(cfg, zone, uid, name, rtype, ttl, rdata)
@@ -427,7 +441,13 @@ const RDATA_SCHEMA = {
   CAA:   [{ key:"flags",    label:"Flags",       ph:"0",    type:"number" },
           { key:"tag",      label:"Tag",         ph:"issue" },
           { key:"value",    label:"Wartość",     ph:"letsencrypt.org" }],
-  SOA:   [{ key:"value",    label:"MNAME",       ph:"ns1.example.com." }],
+  SOA:   [{ key:"mname",    label:"Główny serwer nazw (MNAME)", ph:"ns1.example.com.", required:true },
+          { key:"rname",    label:"Adres administratora (RNAME)", ph:"hostmaster.example.com.", required:true },
+          { key:"serial",   label:"Numer seryjny", ph:"2024010101", type:"number", min:"0", max:"4294967295", step:"1", required:true },
+          { key:"refresh",  label:"Odświeżanie (s)", ph:"3600", type:"number", min:"0", max:"4294967295", step:"1", required:true },
+          { key:"retry",    label:"Ponowienie (s)", ph:"900", type:"number", min:"0", max:"4294967295", step:"1", required:true },
+          { key:"expire",   label:"Wygaśnięcie (s)", ph:"604800", type:"number", min:"0", max:"4294967295", step:"1", required:true },
+          { key:"minimum",  label:"Minimalny TTL (s)", ph:"300", type:"number", min:"0", max:"4294967295", step:"1", required:true }],
 };
 
 function updateRdataFields(vals) {
@@ -444,6 +464,10 @@ function updateRdataFields(vals) {
     inp.type = f.type || 'text';
     inp.name = 'rdata_' + f.key;
     inp.placeholder = f.ph || '';
+    if (f.min !== undefined) inp.min = f.min;
+    if (f.max !== undefined) inp.max = f.max;
+    if (f.step !== undefined) inp.step = f.step;
+    if (f.required) inp.required = true;
     if (vals && vals[f.key] !== undefined) inp.value = vals[f.key];
     row.appendChild(lbl); row.appendChild(inp);
     container.appendChild(row);
