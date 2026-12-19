@@ -170,9 +170,15 @@ cache. Bez jawnego `state_file` aplikacja używa
 `/var/lib/easydns/state.yaml`. Przy pierwszym uruchomieniu istniejący stan
 z `/var/cache/easydns/` jest kopiowany do odpowiedniej ścieżki pod
 `/var/lib/easydns/`, o ile docelowy plik jeszcze nie istnieje.
-Zmiany rekordów i stref z API są zapisywane natychmiast, a pełny stan jest
-również zapisywany przy prawidłowym zatrzymaniu. Wyczyszczenie cache nie usuwa
-więc rekordów zarządzanych przez API.
+Nowe zmiany rekordów i stref z API są zapisywane natychmiast jako nadpisania
+konfiguracji w osobnym pliku YAML: domyślnie jest to używany `state_file`
+z sufiksem `.zones.yaml` (np. `/var/lib/easydns/state.yaml.zones.yaml`).
+Opcjonalne `zone_config_file` pozwala wskazać inną ścieżkę zapisywalną przez
+usługę. Główny plik konfiguracji i jego komentarze nie są zmieniane.
+Nadpisania przywracają nowe zmiany API także bez pliku stanu; wcześniejsze
+zmiany i rekordy peerów nadal wymagają zachowania `state_file`. Oba pliki
+należy uwzględnić w kopii zapasowej. Plik nadpisań jest zarządzany przez API;
+ręczna edycja podczas pracy serwera może zostać nadpisana.
 
 Logowanie domyślnie używa syslog (`logging.syslog: true`, `/dev/log`),
 a gdy socket syslog nie istnieje, stdout przechwytywanego przez journald:
@@ -407,9 +413,9 @@ w journalu, żeby węzły, które były offline, mogły odebrać informację o u
 
 ### Persystencja
 
-Stan (journal) jest zapisywany do `state_file` przy każdej zmianie przez API,
-ponownie przy zatrzymaniu serwera i wczytywany przy starcie. Zapewnia to
-ciągłość numerów sekwencji po restarcie i niezależność od czyszczenia cache.
+Nadpisania konfiguracji API oraz stan (journal) są zapisywane przy zmianach
+API i wczytywane przy starcie. Stan jest też zapisywany przy zatrzymaniu;
+zachowuje metadane synchronizacji oraz wcześniejsze zmiany i rekordy peerów.
 
 ---
 

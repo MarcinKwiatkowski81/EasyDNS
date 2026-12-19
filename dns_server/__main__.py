@@ -30,6 +30,7 @@ from .recursive import RecursiveResolver
 from .resolver import Resolver
 from .server import DnsServer
 from .zone import ZoneStore
+from .zone_config import ZoneConfig
 
 
 # ── konfiguracja logowania ─────────────────────────────────────────────────────
@@ -100,7 +101,21 @@ async def run(config_path: str) -> None:
     # 2 + 3. Strefy lokalne i persystencja
     zones = ZoneStore(server_id)
     zones.load_from_config(cfg.get("zones", []))
-    zones.load_state(load_state_file)
+    zone_config_path = cfg.get("zone_config_file") or state_file + ".zones.yaml"
+    if os.path.realpath(zone_config_path) in {
+        os.path.realpath(config_path), os.path.realpath(state_file),
+        os.path.realpath(load_state_file),
+    }:
+        raise ValueError("zone_config_file must differ from the main configuration and state file")
+    zone_config = ZoneConfig(zone_config_path)
+    zone_config.load(zones)
+    protected_zones = zone_config.protected_zones()
+    protected_records = zone_config.protected_records()
+    if protected_zones or protected_records:
+        zones.load_state(load_state_file, protected_zones, protected_records,
+                         zone_config.legacy_generations)
+    else:
+        zones.load_state(load_state_file)
     if migrate_state:
         zones.save_state(state_file)
 
@@ -180,6 +195,7 @@ async def run(config_path: str) -> None:
             key_file=api_cfg.get("key_file"),
             api_keys=api_keys,
             state_file=state_file,
+            zone_config=zone_config,
         )
         await api_srv.start()
 

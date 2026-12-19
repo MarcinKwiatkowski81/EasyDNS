@@ -225,11 +225,20 @@ Zachowuje rekordy strefy pod nową nazwą; zwraca `404 Not Found`, jeśli strefa
 
 **Usuwanie:** `DELETE /api/v1/zones/{zone}`
 
-Zwraca `200 OK`. Usunięcie strefy usuwa również jej rekordy i jest zapamiętane
-w pliku stanu, także dla stref zdefiniowanych w konfiguracji.
+Zwraca `200 OK`. Usunięcie strefy usuwa również jej rekordy, także dla stref
+zdefiniowanych w konfiguracji.
 
-Zmiany stref i rekordów są zapisywane natychmiast do `state_file`. Domyślna
-ścieżka to `/var/lib/easydns/state.yaml`, poza katalogiem cache.
+Zmiany API są zapisywane natychmiast w osobnym pliku YAML z nadpisaniami
+konfiguracji stref. Jego domyślna nazwa to ścieżka używanego `state_file`
+z sufiksem `.zones.yaml` (np. `/var/lib/easydns/state.yaml.zones.yaml`);
+można ją zmienić przez `zone_config_file` w głównej konfiguracji. Główny plik
+konfiguracji i jego komentarze nie są zmieniane.
+
+Nadpisania przywracają nowe zmiany API również bez pliku stanu. Wcześniejsze
+zmiany oraz dane synchronizacji peerów pozostają w `state_file`, który nadal
+trzeba zachować. Plik nadpisań jest zarządzany przez API; jego ręczna edycja
+podczas pracy serwera może zostać nadpisana. Błąd zapisu zwraca `500`;
+zmiana może być już zastosowana.
 
 ---
 

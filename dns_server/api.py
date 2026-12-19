@@ -26,6 +26,7 @@ from .acl import Acl
 from .cache import Cache
 from .resolver import Resolver
 from .zone import Zone, ZoneStore
+from .zone_config import ZoneConfig
 
 logger = logging.getLogger(__name__)
 
@@ -96,6 +97,7 @@ class ApiServer:
         rate_limit_requests: int = DEFAULT_RATE_LIMIT_REQUESTS,
         rate_limit_window: float = DEFAULT_RATE_LIMIT_WINDOW,
         state_file: Optional[str] = None,
+        zone_config: Optional[ZoneConfig] = None,
     ):
         self._host = host
         self._port = port
@@ -111,6 +113,7 @@ class ApiServer:
         self._rate_limit_requests = rate_limit_requests
         self._rate_limit_window = rate_limit_window
         self._state_file = state_file
+        self._zone_config = zone_config
 
         self._server: Optional[asyncio.AbstractServer] = None
         self._rate_limits: Dict[str, RateLimitEntry] = {}
@@ -454,14 +457,16 @@ class ApiServer:
             raise ApiError(400, "Field 'name' must be a valid DNS zone name")
         return name + "."
 
-    def _persist_state(self) -> None:
-        if not self._state_file:
-            return
+    def _persist_state(self, action: str, zone: Zone, name: str,
+                       record=None, new_name=None) -> None:
         try:
-            self._zones.save_state(self._state_file)
+            if self._zone_config:
+                self._zone_config.record(action, name, record, new_name, zone.generation)
+            if self._state_file:
+                self._zones.save_state(self._state_file)
         except Exception as exc:
-            logger.exception("Nie można zapisać stanu DNS do %s", self._state_file)
-            raise ApiError(500, "DNS state could not be saved") from exc
+            logger.exception("Nie można zapisać zmian DNS")
+            raise ApiError(500, "DNS changes could not be saved; changes may be applied") from exc
 
     @staticmethod
     def _normalize_record_name(raw_name: Any) -> str:
@@ -490,7 +495,7 @@ class ApiServer:
             zone = self._zones.add_zone(name)
         except ValueError as exc:
             raise ApiError(409, str(exc)) from exc
-        self._persist_state()
+        self._persist_state("add", zone, zone.origin)
         return 201, {"name": zone.origin}
 
     def _handle_rename_zone(
@@ -504,7 +509,7 @@ class ApiServer:
             raise ApiError(404, f"Zone {old_name} not found") from exc
         except ValueError as exc:
             raise ApiError(409, str(exc)) from exc
-        self._persist_state()
+        self._persist_state("rename", zone, old_name, new_name=zone.origin)
         return 200, {"old_name": old_name, "name": zone.origin}
 
     def _handle_delete_zone(
@@ -512,10 +517,10 @@ class ApiServer:
     ) -> Tuple[int, Dict[str, Any]]:
         name = self._normalize_zone_name(raw_zone)
         try:
-            self._zones.delete_zone(name)
+            zone = self._zones.delete_zone(name)
         except KeyError as exc:
             raise ApiError(404, f"Zone {name} not found") from exc
-        self._persist_state()
+        self._persist_state("delete", zone, name)
         return 200, {"name": name, "deleted": True}
 
     def _handle_list_zones(self) -> Tuple[int, Dict[str, Any]]:
@@ -583,6 +588,7 @@ class ApiServer:
 
         existing = zone.find_record(name, rtype, ttl, rdata)
         if existing is not None:
+            self._persist_state("record", zone, zone.origin, existing)
             return 200, {
                 "uid": existing.uid,
                 "name": existing.name,
@@ -593,7 +599,7 @@ class ApiServer:
 
         rr = zone.add_record(name=name, rtype=rtype, ttl=ttl, rdata=rdata)
         self._invalidate_record_cache(name, zone.origin, rtype)
-        self._persist_state()
+        self._persist_state("record", zone, zone.origin, rr)
         self._notify_peers(zone, rr)
 
         return 201, {
@@ -640,7 +646,7 @@ class ApiServer:
 
         rr = zone.add_record(name=name, rtype=rtype, ttl=ttl, rdata=rdata, uid=uid)
         self._invalidate_record_cache(name, zone.origin, rtype)
-        self._persist_state()
+        self._persist_state("record", zone, zone.origin, rr)
         self._notify_peers(zone, rr)
 
         return 200, {
@@ -666,7 +672,7 @@ class ApiServer:
 
         zone.delete_record(uid)
         self._invalidate_record_cache(existing.name, zone.origin, existing.rtype)
-        self._persist_state()
+        self._persist_state("record", zone, zone.origin, existing)
         self._notify_peers(zone, existing)
 
         return 200, {"uid": uid, "deleted": True}

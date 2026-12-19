@@ -1,13 +1,20 @@
 import asyncio
+import http.client
+import json
 import logging
 from logging.handlers import SysLogHandler
+import socket
+import subprocess
+import sys
 import tempfile
 from pathlib import Path
 import struct
+import time
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
 from dnslib import DNSRecord
+import yaml
 
 from dns_server.__main__ import main, run, setup_logging
 from dns_server.resolver import Resolver
@@ -62,6 +69,35 @@ class SystemIntegrationTests(unittest.TestCase):
 
 
 class StatePathTests(unittest.IsolatedAsyncioTestCase):
+    async def test_cache_state_path_uses_persistent_api_configuration(self):
+        stopped = asyncio.Event()
+        stopped.set()
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / "config.yaml"
+            config.write_text(
+                "server: {id: test}\npeer_listen: {port: 0}\n"
+                "state_file: /var/cache/easydns/state.yaml\n"
+                "api: {enabled: true}\n"
+            )
+            with patch("dns_server.__main__.setup_logging"), \
+                    patch("dns_server.__main__.os.path.exists", return_value=False), \
+                    patch("dns_server.__main__.ZoneStore"), \
+                    patch("dns_server.__main__.ZoneConfig") as overlay, \
+                    patch("dns_server.__main__.PeerManager") as peers, \
+                    patch("dns_server.__main__.DnsServer") as server, \
+                    patch("dns_server.__main__.ApiServer") as api, \
+                    patch("asyncio.Event", return_value=stopped):
+                overlay.return_value.protected_zones.return_value = set()
+                overlay.return_value.protected_records.return_value = {}
+                peers.return_value.start = AsyncMock()
+                server.return_value.start = AsyncMock()
+                server.return_value.stop = AsyncMock()
+                api.return_value.start = AsyncMock()
+                api.return_value.stop = AsyncMock()
+                await run(str(config))
+            overlay.assert_called_once_with("/var/lib/easydns/state.yaml.zones.yaml")
+            self.assertIs(api.call_args.kwargs["zone_config"], overlay.return_value)
+
     async def test_default_state_path(self):
         stopped = asyncio.Event()
         stopped.set()
@@ -143,6 +179,86 @@ class StatePathTests(unittest.IsolatedAsyncioTestCase):
             store.return_value.load_state.assert_called_once_with(legacy_path)
             store.return_value.save_state.assert_called_with(persistent_path)
             self.assertEqual(store.return_value.save_state.call_count, 2)
+
+
+class ApiRestartTests(unittest.TestCase):
+    def test_api_change_survives_restart_without_state_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / "config.yaml"
+            state = Path(directory) / "state.yaml"
+            with socket.socket() as sock:
+                sock.bind(("127.0.0.1", 0))
+                port = sock.getsockname()[1]
+            config.write_text(yaml.safe_dump({
+                "server": {"id": "test", "udp": False, "tcp": False},
+                "peer_listen": {"port": 0},
+                "state_file": str(state),
+                "api": {"enabled": True, "listen": "127.0.0.1", "port": port},
+                "acl": [{"name": "local", "match": ["127.0.0.1/32"],
+                         "allow": ["api"]}],
+                "zones": [{"name": "example.test", "records": []}],
+            }))
+            original_config = config.read_text()
+
+            def request(method, path, body=None):
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=1)
+                try:
+                    conn.request(method, path, body=json.dumps(body) if body else None)
+                    response = conn.getresponse()
+                    return response.status, json.loads(response.read())
+                finally:
+                    conn.close()
+
+            def start():
+                process = subprocess.Popen(
+                    [sys.executable, "-m", "dns_server", "-c", str(config)],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                )
+                def cleanup():
+                    if process.poll() is None:
+                        process.terminate()
+                        try:
+                            process.wait(timeout=5)
+                        except subprocess.TimeoutExpired:
+                            process.kill()
+                            process.wait()
+                self.addCleanup(cleanup)
+                deadline = time.monotonic() + 10
+                while time.monotonic() < deadline:
+                    if process.poll() is not None:
+                        self.fail(f"Server exited with status {process.returncode}")
+                    try:
+                        if request("GET", "/api/v1/health")[0] == 200:
+                            return process
+                    except OSError:
+                        time.sleep(0.05)
+                process.terminate()
+                process.wait(timeout=5)
+                self.fail("Server did not start")
+
+            def stop(process):
+                process.terminate()
+                process.wait(timeout=5)
+                self.assertEqual(process.returncode, 0)
+
+            process = start()
+            try:
+                status, _ = request("POST", "/api/v1/zones/example.test/records", {
+                    "name": "www", "type": "A", "ttl": 300,
+                    "rdata": {"value": "192.0.2.10"},
+                })
+                self.assertEqual(status, 201)
+            finally:
+                stop(process)
+            self.assertEqual(config.read_text(), original_config)
+            state.unlink()
+            process = start()
+            try:
+                status, payload = request("GET", "/api/v1/zones/example.test/records")
+                self.assertEqual(status, 200)
+                self.assertEqual(payload["records"][0]["rdata"]["value"], "192.0.2.10")
+            finally:
+                stop(process)
 
 
 class DnsMessageTests(unittest.IsolatedAsyncioTestCase):

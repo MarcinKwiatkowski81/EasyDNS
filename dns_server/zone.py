@@ -59,12 +59,14 @@ class ResourceRecord:
 class Zone:
     """Pojedyncza strefa DNS."""
 
-    def __init__(self, name: str, server_id: str):
+    def __init__(self, name: str, server_id: str, generation: Optional[str] = None):
         # Nazwa strefy zawsze zakończona kropką
         self.origin: str = name.lower().rstrip(".") + "."
         self._sid = server_id
+        self.generation = generation or str(uuid.uuid4())
         self._records: Dict[str, ResourceRecord] = {}   # uid → RR
         self._config_uids: set[str] = set()
+        self._config_origins: Dict[str, str] = {}
         self._seq: int = 0
         self._lock = threading.RLock()
         # Callback wywoływany po każdej zmianie: fn(zone, record)
@@ -235,13 +237,25 @@ class Zone:
         with self._lock:
             return {
                 "zone": self.origin,
+                "generation": self.generation,
                 "records": [r.to_dict() for r in self._records.values()],
             }
 
-    def load_dict(self, data: dict) -> None:
+    def load_dict(
+        self, data: dict, protected_uids: Optional[Dict[str, str]] = None
+    ) -> None:
         for d in data.get("records", []):
             rr = ResourceRecord.from_dict(d)
             with self._lock:
+                if protected_uids and rr.uid in protected_uids:
+                    target_uid = protected_uids[rr.uid]
+                    existing = self._records.get(target_uid)
+                    if existing and (rr.ts, rr.origin) <= (existing.ts, existing.origin):
+                        continue
+                    rr.uid = target_uid
+                    self._records[rr.uid] = rr
+                    self._seq = max(self._seq, rr.seq)
+                    continue
                 config_match = rr.uid if rr.uid in self._config_uids else None
                 if config_match is None:
                     config_match = next(
@@ -262,8 +276,10 @@ class Zone:
                     if len(same_owner_type) == 1:
                         config_match = same_owner_type[0]
                 if config_match is not None:
+                    config_origin = self._config_origins.pop(config_match, config_match)
                     del self._records[config_match]
                     self._config_uids.discard(config_match)
+                    self._config_origins[rr.uid] = config_origin
                 else:
                     duplicate_uid = next(
                         (
@@ -275,6 +291,8 @@ class Zone:
                         None,
                     )
                     if duplicate_uid is not None:
+                        if protected_uids and duplicate_uid in protected_uids.values():
+                            continue
                         del self._records[duplicate_uid]
                 self._records[rr.uid] = rr
                 self._seq = max(self._seq, rr.seq)
@@ -337,8 +355,8 @@ class ZoneStore:
         self._replaced_zones: set[str] = set()
         self._lock = threading.RLock()
 
-    def add_zone(self, name: str) -> Zone:
-        z = Zone(name, self._sid)
+    def add_zone(self, name: str, generation: Optional[str] = None) -> Zone:
+        z = Zone(name, self._sid, generation)
         with self._lock:
             if z.origin in self._zones:
                 raise ValueError(f"Zone {z.origin} already exists")
@@ -404,7 +422,11 @@ class ZoneStore:
 
     def load_from_config(self, zones_cfg: list) -> None:
         for zcfg in zones_cfg:
-            zone = self.add_zone(zcfg["name"])
+            origin = zcfg["name"].lower().rstrip(".") + "."
+            generation = str(uuid.uuid5(
+                uuid.NAMESPACE_URL, f"easydns:{self._sid}:{origin}:zone"
+            ))
+            zone = self.add_zone(zcfg["name"], generation)
             for record_index, rec in enumerate(zcfg.get("records", [])):
                 rtype = rec["type"].upper()
                 rdata = _rdata_from_cfg(rtype, rec)
@@ -424,12 +446,17 @@ class ZoneStore:
                         origin=self._sid,
                     )
                     zone._config_uids.add(uid)
+                    zone._config_origins[uid] = uid
             logger.info("Załadowano strefę %s (%d rekordów)",
                         zone.origin, len(zone.all_active()))
 
     # ── persystencja (state_file) ─────────────────────────────────────────────
 
-    def load_state(self, path: str) -> None:
+    def load_state(
+        self, path: str, protected_zones: Optional[set[str]] = None,
+        protected_records: Optional[dict[str, dict[str, str]]] = None,
+        legacy_generations: Optional[dict[str, str]] = None,
+    ) -> None:
         try:
             import yaml
             with open(path, encoding="utf-8") as f:
@@ -452,6 +479,9 @@ class ZoneStore:
             replaced_zones = {
                 name.lower().rstrip(".") + "." for name in replaced_names
             }
+            if protected_zones:
+                deleted_zones -= protected_zones
+                replaced_zones -= protected_zones
             with self._lock:
                 self._deleted_zones.update(deleted_zones)
                 self._replaced_zones.update(replaced_zones)
@@ -463,9 +493,21 @@ class ZoneStore:
                 if origin in deleted_zones:
                     continue
                 zone = self._zones.get(origin)
+                generation = zdata.get("generation") or (legacy_generations or {}).get(origin)
+                if protected_zones and generation:
+                    matched = next((z for z in self.all_zones()
+                                    if z.generation == generation), None)
+                    if matched is not None:
+                        zone = matched
+                    elif origin in protected_zones:
+                        continue
+                elif protected_zones and origin in protected_zones:
+                    continue
                 if zone is None:
-                    zone = self.add_zone(name)
-                zone.load_dict(zdata)
+                    if protected_zones and origin in protected_zones:
+                        continue
+                    zone = self.add_zone(name, generation)
+                zone.load_dict(zdata, (protected_records or {}).get(zone.origin))
             logger.info("Wczytano stan z %s", path)
         except FileNotFoundError:
             logger.info("Brak pliku stanu %s — zaczynam od zera", path)
